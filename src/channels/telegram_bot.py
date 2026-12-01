@@ -396,6 +396,26 @@ async def _exec_ask(update: Update, context: ContextTypes.DEFAULT_TYPE, alias: s
             git_guard.lock_manager.mark_finished(alias)
 
 
+async def _send_followup_actions(update: Update, context: ContextTypes.DEFAULT_TYPE, alias: str):
+    """Presents single-use quick-reply buttons (Yes / No / Discuss) after a Claude Code turn."""
+    token = _new_wiz_token(context)
+    keyboard = InlineKeyboardMarkup([
+        [
+            InlineKeyboardButton("✅ Evet, Devam Et", callback_data=f"wiz:{token}:reply_yes:{alias}"),
+            InlineKeyboardButton("❌ Hayır", callback_data=f"wiz:{token}:reply_no:{alias}"),
+        ],
+        [
+            InlineKeyboardButton("💬 Konuşalım / Detay Yaz", callback_data=f"wiz:{token}:reply_chat:{alias}"),
+            InlineKeyboardButton("⏹️ Bitir", callback_data=f"wiz:{token}:cancel"),
+        ],
+    ])
+    await update.effective_message.reply_text(
+        f"👇 *`{alias}`* oturumu için hızlı yanıt seçin:",
+        reply_markup=keyboard,
+        parse_mode="Markdown",
+    )
+
+
 async def _exec_do(update: Update, context: ContextTypes.DEFAULT_TYPE, alias: str, instruction: str):
     config: Config = context.bot_data["config"]
     engine: BaseAIEngine = context.bot_data["engine"]
@@ -453,6 +473,9 @@ async def _exec_do(update: Update, context: ContextTypes.DEFAULT_TYPE, alias: st
             )
             await _reply_safe(update, summary_msg)
 
+            if active_engine == "claude" and not output.startswith("❌"):
+                await _send_followup_actions(update, context, alias)
+
         finally:
             stop_typing.set()
             await typing_task
@@ -489,6 +512,8 @@ async def _exec_resume(update: Update, context: ContextTypes.DEFAULT_TYPE, alias
             claude_runner = CliRunnerEngine(config, engine_override="claude")
             output = await claude_runner.continue_claude(message, proj.path)
             await _reply_safe(update, output)
+            if not output.startswith("❌"):
+                await _send_followup_actions(update, context, alias)
         finally:
             stop_typing.set()
             await typing_task
@@ -868,6 +893,28 @@ async def cb_wizard(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if len(parts) != 4:
         return
     cmd, alias = action, parts[3]
+
+    # Follow-up quick-reply buttons (Yes / No / Discuss)
+    if cmd == "reply_yes":
+        _clear_wiz_state(context)
+        await query.edit_message_text(f"✅ *Evet, onaylıyorum — devam et* (`{alias}`)", parse_mode="Markdown")
+        await _exec_resume(update, context, alias, "Evet, onaylıyorum. Önerdiğin şekilde devam et.")
+        return
+    elif cmd == "reply_no":
+        _clear_wiz_state(context)
+        await query.edit_message_text(f"❌ *Hayır, şimdilik yapma* (`{alias}`)", parse_mode="Markdown")
+        await _exec_resume(update, context, alias, "Hayır, bunu şimdilik yapma. Onaylanmayan kısımları beklet, diğer uygun kısımlarla devam et veya özetle.")
+        return
+    elif cmd == "reply_chat":
+        await _send_pending_prompt(
+            update,
+            context,
+            "resume",
+            f"💬 *`{alias}`* oturumuyla konuşma modu:\n\nEklemek, değiştirmek veya tartışmak istediğiniz mesajı şimdi yazıp gönderin:",
+            alias=alias,
+            edit_query=query,
+        )
+        return
 
     if alias == "__general__" and cmd == "ask":
         await _send_pending_prompt(
