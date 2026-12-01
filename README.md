@@ -64,6 +64,12 @@ This repository is designed from day one to be 100% public-ready with zero expos
 3. **Dirty Working Tree Protection:** Before `/do` creates a branch or applies changes, it verifies `git status --porcelain`. If you left uncommitted local changes on your workstation, the operation aborts to prevent overwriting your in-progress work.
 4. **Concurrency Lock (`ProjectLock`):** Per-project asynchronous locks prevent overlapping CLI processes or Git index locking conflicts.
 5. **Windows 11 UTF-8 Encoding:** Forces `PYTHONIOENCODING=utf-8` and clean process tree termination (`taskkill`) on Windows.
+6. **Claude Code Permission Safety (`-p` Mode):** RemoteDevBridge never invokes `--dangerously-skip-permissions`. In non-interactive (`-p`) mode, Claude Code strictly respects your local tool permission policy and rejects unapproved actions. Real-time approval buttons are planned in the `v1.5` **Human-in-the-Loop PTY** milestone.
+
+> [!CAUTION]
+> **Telegram 2FA & Bot Token Security Warning:**  
+> - **Enable Two-Step Verification (2FA):** Anyone who gains access to an authorized Telegram account listed in `ALLOWED_USER_IDS` can issue commands to your workstation. Always enable **Two-Step Verification (`Settings -> Privacy and Security -> Two-Step Verification`)** on your Telegram account.
+> - **Keep Your Bot Token Secret:** Never share your `TELEGRAM_BOT_TOKEN`, redact it in screenshots, and never commit `.env` to version control.
 
 ---
 

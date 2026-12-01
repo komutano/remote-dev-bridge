@@ -64,6 +64,12 @@ Bu proje, açık kaynak (public) olarak yayınlanmak üzere sıfır kişisel ver
 3. **Kirli Çalışma Ağacı Koruması (Dirty Working Tree):** `/do` komutu çalışmadan önce bilgisayarınızda yarım kalmış uncommitted değişiklik olup olmadığını kontrol eder. Yerel emeğinizi kaybetmemeniz için işlem durdurulur.
 4. **Eşzamanlılık Kilidi (`ProjectLock`):** Proje bazlı kilit mekanizması sayesinde aynı anda gelen çakışan komutların dosyaları bozması önlenir.
 5. **Windows 11 ve UTF-8 Desteği:** Türkçe karakter sorunlarını önlemek için `PYTHONIOENCODING=utf-8` zorlanır ve zaman aşımında yetim süreçler (`taskkill`) temizlenir.
+6. **Claude Code İzin Güvenliği (`-p` Modu):** Claude Code CLI çalıştırılırken kesinlikle `--dangerously-skip-permissions` gibi tüm izinleri devre dışı bırakan tehlikeli bayraklar kullanılmaz. Non-interactive (`-p`) modda yalnızca yerel `claude` yapılandırmanızda izin verilmiş araçlar çalışır; onay gerektiren kritik işlemler için ise `v1.5` yol haritasındaki **İnteraktif Onay Butonları (Human-in-the-Loop PTY)** hedeflenmektedir.
+
+> [!CAUTION]
+> **Telegram Hesap Güvenliği (2FA) ve Bot Token Uyarısı:**  
+> - **İki Adımlı Doğrulama (2FA):** `ALLOWED_USER_IDS` içindeki yetkili Telegram hesabınıza erişen biri, bilgisayarınıza doğrudan komut gönderebilir. Bu nedenle Telegram hesabınızda **İki Adımlı Doğrulamayı (`Ayarlar -> Gizlilik ve Güvenlik -> İki Adımlı Doğrulama`) mutlaka aktif edin.**
+> - **Bot Token Gizliliği:** `TELEGRAM_BOT_TOKEN` değerinizi asla kimseyle paylaşmayın, ekran görüntülerinde gizleyin ve `.env` dosyanızı kesinlikle GitHub'a yüklemeyin.
 
 ---
 
