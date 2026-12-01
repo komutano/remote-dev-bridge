@@ -21,6 +21,8 @@ from telegram.ext import (
     CallbackQueryHandler,
     CommandHandler,
     ContextTypes,
+    MessageHandler,
+    filters,
 )
 
 from src.config import Config, get_config
@@ -226,14 +228,50 @@ async def cmd_projects(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.effective_message.reply_text("\n".join(lines), parse_mode="Markdown")
 
 
-@auth_required
-async def cmd_status(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Shows git status of the project."""
-    if not context.args:
-        await update.effective_message.reply_text("Usage: `/status <project_alias>`", parse_mode="Markdown")
+def _build_project_keyboard(cmd: str, config: Config, include_general: bool = False) -> InlineKeyboardMarkup:
+    """Builds inline project selection buttons for interactive command wizard."""
+    buttons = []
+    if include_general:
+        buttons.append([InlineKeyboardButton("💡 Projesiz Genel Soru Sor", callback_data=f"wiz:{cmd}:__general__")])
+
+    row = []
+    for alias in config.projects.keys():
+        row.append(InlineKeyboardButton(f"📁 {alias}", callback_data=f"wiz:{cmd}:{alias}"))
+        if len(row) == 2:
+            buttons.append(row)
+            row = []
+    if row:
+        buttons.append(row)
+
+    buttons.append([InlineKeyboardButton("❌ İptal", callback_data="wiz:cancel")])
+    return InlineKeyboardMarkup(buttons)
+
+
+async def _prompt_project_selection(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE,
+    cmd: str,
+    title: str,
+    include_general: bool = False,
+):
+    """Prompts user to pick a project using inline buttons."""
+    config: Config = context.bot_data["config"]
+    if not config.projects and not include_general:
+        await update.effective_message.reply_text(
+            "⚠️ `projects.json` içinde tanımlı proje bulunamadı.",
+            parse_mode="Markdown",
+        )
         return
 
-    alias = context.args[0].lower()
+    keyboard = _build_project_keyboard(cmd, config, include_general=include_general)
+    await update.effective_message.reply_text(
+        f"{title}\n\n👇 Lütfen aşağıdan bir proje seçin:",
+        reply_markup=keyboard,
+        parse_mode="Markdown",
+    )
+
+
+async def _exec_status(update: Update, context: ContextTypes.DEFAULT_TYPE, alias: str):
     config: Config = context.bot_data["config"]
     proj = config.get_project(alias)
     if not proj:
@@ -246,14 +284,7 @@ async def cmd_status(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await _reply_safe(update, f"{header}\n{status_text}", as_code=True)
 
 
-@auth_required
-async def cmd_diff(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Shows git diff of changes in the project."""
-    if not context.args:
-        await update.effective_message.reply_text("Usage: `/diff <project_alias>`", parse_mode="Markdown")
-        return
-
-    alias = context.args[0].lower()
+async def _exec_diff(update: Update, context: ContextTypes.DEFAULT_TYPE, alias: str):
     config: Config = context.bot_data["config"]
     proj = config.get_project(alias)
     if not proj:
@@ -264,16 +295,7 @@ async def cmd_diff(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await _reply_safe(update, diff_text, as_code=True, lang="diff")
 
 
-@auth_required
-async def cmd_push(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Stages all changes, creates a commit and pushes current branch to origin."""
-    if not context.args:
-        await update.effective_message.reply_text("Usage: `/push <project_alias> [commit message]`", parse_mode="Markdown")
-        return
-
-    alias = context.args[0].lower()
-    commit_msg = " ".join(context.args[1:]).strip() if len(context.args) > 1 else None
-
+async def _exec_push(update: Update, context: ContextTypes.DEFAULT_TYPE, alias: str, commit_msg: str | None = None):
     config: Config = context.bot_data["config"]
     proj = config.get_project(alias)
     if not proj:
@@ -309,19 +331,8 @@ async def cmd_push(update: Update, context: ContextTypes.DEFAULT_TYPE):
             git_guard.lock_manager.mark_finished(alias)
 
 
-@auth_required
-async def cmd_ai(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Answers general technical, coding, or architecture questions directly without any project context."""
-    if not context.args:
-        await update.effective_message.reply_text(
-            "Kullanım: `/ai <soru>`\n\nÖrnek:\n`/ai Python'da asenkron kuyruk yönetimi nasıl tasarlanır?`",
-            parse_mode="Markdown",
-        )
-        return
-
-    question = " ".join(context.args).strip()
+async def _exec_ai(update: Update, context: ContextTypes.DEFAULT_TYPE, question: str):
     engine: BaseAIEngine = context.bot_data["engine"]
-
     stop_typing = asyncio.Event()
     typing_task = asyncio.create_task(_keep_typing(context, update.effective_chat.id, stop_typing))
     try:
@@ -333,89 +344,7 @@ async def cmd_ai(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await typing_task
 
 
-@auth_required
-async def cmd_ask(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """
-    Executes read-only code analysis if first argument matches a configured project.
-    Otherwise, gracefully falls back to answering as a general AI advisory question.
-    """
-    if not context.args:
-        await update.effective_message.reply_text(
-            "Kullanım:\n"
-            "• `/ask <proje> <soru>` (Proje kodlarını inceleyerek yanıtlar)\n"
-            "• `/ask <soru>` (Genel soru: algoritmalar, mimari vb.)",
-            parse_mode="Markdown"
-        )
-        return
-
-    config: Config = context.bot_data["config"]
-    engine: BaseAIEngine = context.bot_data["engine"]
-
-    first_arg = context.args[0].lower()
-    proj = config.get_project(first_arg)
-
-    if proj:
-        # Project-specific query
-        if len(context.args) < 2:
-            await update.effective_message.reply_text(
-                f"Kullanım: `/ask {first_arg} <sorunuz>`",
-                parse_mode="Markdown"
-            )
-            return
-
-        question = " ".join(context.args[1:]).strip()
-        lock = git_guard.lock_manager.get_lock(first_arg)
-        if lock.locked():
-            info = git_guard.lock_manager.get_active_info(first_arg)
-            started_str = info[0].strftime("%H:%M:%S") if info else "earlier"
-            await update.effective_message.reply_text(
-                f"⚠️ `{first_arg}` projesinde işlem sürüyor (Başlangıç: {started_str}). Lütfen bekleyin.",
-                parse_mode="Markdown"
-            )
-            return
-
-        async with lock:
-            git_guard.lock_manager.mark_started(first_arg, "/ask")
-            stop_typing = asyncio.Event()
-            typing_task = asyncio.create_task(_keep_typing(context, update.effective_chat.id, stop_typing))
-            try:
-                await update.effective_message.reply_text(f"🔍 `{first_arg}` projesi analiz ediliyor...")
-                response = await engine.ask(question, proj.path)
-                await _reply_safe(update, response)
-            finally:
-                stop_typing.set()
-                await typing_task
-                git_guard.lock_manager.mark_finished(first_arg)
-    else:
-        # General query fallback
-        full_question = " ".join(context.args).strip()
-        stop_typing = asyncio.Event()
-        typing_task = asyncio.create_task(_keep_typing(context, update.effective_chat.id, stop_typing))
-        try:
-            await update.effective_message.reply_text("💡 Genel AI Danışmanı yanıtlıyor...")
-            response = await engine.ask_general(full_question)
-            await _reply_safe(update, response)
-        finally:
-            stop_typing.set()
-            await typing_task
-
-
-@auth_required
-async def cmd_do(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """
-    Safely executes code modifications:
-    1. Checks for uncommitted working tree changes.
-    2. Auto-creates mobile/YYYYMMDD-HHMMSS branch.
-    3. Runs AI instruction.
-    4. Reports modified files summary and diff.
-    """
-    if len(context.args) < 2:
-        await update.effective_message.reply_text("Usage: `/do <project_alias> <instruction>`", parse_mode="Markdown")
-        return
-
-    alias = context.args[0].lower()
-    instruction = " ".join(context.args[1:]).strip()
-
+async def _exec_ask(update: Update, context: ContextTypes.DEFAULT_TYPE, alias: str, question: str):
     config: Config = context.bot_data["config"]
     engine: BaseAIEngine = context.bot_data["engine"]
     proj = config.get_project(alias)
@@ -423,7 +352,39 @@ async def cmd_do(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await update.effective_message.reply_text(f"❌ Unknown project: `{alias}`", parse_mode="Markdown")
         return
 
-    # 1. Concurrency Lock check
+    lock = git_guard.lock_manager.get_lock(alias)
+    if lock.locked():
+        info = git_guard.lock_manager.get_active_info(alias)
+        started_str = info[0].strftime("%H:%M:%S") if info else "earlier"
+        await update.effective_message.reply_text(
+            f"⚠️ `{alias}` projesinde işlem sürüyor (Başlangıç: {started_str}). Lütfen bekleyin.",
+            parse_mode="Markdown"
+        )
+        return
+
+    async with lock:
+        git_guard.lock_manager.mark_started(alias, "/ask")
+        stop_typing = asyncio.Event()
+        typing_task = asyncio.create_task(_keep_typing(context, update.effective_chat.id, stop_typing))
+        try:
+            await update.effective_message.reply_text(f"🔍 `{alias}` projesi analiz ediliyor...")
+            response = await engine.ask(question, proj.path)
+            await _reply_safe(update, response)
+        finally:
+            stop_typing.set()
+            await typing_task
+            git_guard.lock_manager.mark_finished(alias)
+
+
+async def _exec_do(update: Update, context: ContextTypes.DEFAULT_TYPE, alias: str, instruction: str):
+    config: Config = context.bot_data["config"]
+    engine: BaseAIEngine = context.bot_data["engine"]
+    active_engine = context.bot_data.get("active_engine_name", config.ai_engine)
+    proj = config.get_project(alias)
+    if not proj:
+        await update.effective_message.reply_text(f"❌ Unknown project: `{alias}`", parse_mode="Markdown")
+        return
+
     lock = git_guard.lock_manager.get_lock(alias)
     if lock.locked():
         info = git_guard.lock_manager.get_active_info(alias)
@@ -440,8 +401,7 @@ async def cmd_do(update: Update, context: ContextTypes.DEFAULT_TYPE):
         typing_task = asyncio.create_task(_keep_typing(context, update.effective_chat.id, stop_typing))
 
         try:
-            # 2. Dirty working tree protection
-            is_clean, dirty_info = await git_guard.check_clean_working_tree(proj.path)
+            is_clean, _ = await git_guard.check_clean_working_tree(proj.path)
             if not is_clean:
                 await update.effective_message.reply_text(
                     f"⚠️ *Working tree is dirty in `{alias}`!*\n\n"
@@ -451,7 +411,6 @@ async def cmd_do(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 )
                 return
 
-            # 3. Create isolated mobile branch
             branch_ok, branch_result = await git_guard.create_mobile_branch(proj.path)
             if not branch_ok:
                 await update.effective_message.reply_text(f"❌ Git safety error:\n{branch_result}")
@@ -459,15 +418,13 @@ async def cmd_do(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
             await update.effective_message.reply_text(
                 f"🌿 Created branch `{branch_result}`.\n"
-                f"⏳ Executing instruction with `{config.ai_engine}`...",
+                f"⏳ Executing instruction with `{active_engine}`...",
                 parse_mode="Markdown"
             )
 
-            # 4. Run AI instruction
             output = await engine.execute(instruction, proj.path)
             await _reply_safe(update, output)
 
-            # 5. Diff summary
             diff_summary = await git_guard.get_diff(proj.path, stat_only=True)
             summary_msg = (
                 f"\n\n📊 *Changes Summary on `{branch_result}`:*\n"
@@ -482,16 +439,7 @@ async def cmd_do(update: Update, context: ContextTypes.DEFAULT_TYPE):
             git_guard.lock_manager.mark_finished(alias)
 
 
-@auth_required
-async def cmd_ls(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Safely lists files and folders inside project directory."""
-    if not context.args:
-        await update.effective_message.reply_text("Usage: `/ls <project_alias> [relative_folder]`", parse_mode="Markdown")
-        return
-
-    alias = context.args[0].lower()
-    sub_path = context.args[1] if len(context.args) > 1 else ""
-
+async def _exec_ls(update: Update, context: ContextTypes.DEFAULT_TYPE, alias: str, sub_path: str = ""):
     config: Config = context.bot_data["config"]
     proj = config.get_project(alias)
     if not proj:
@@ -523,16 +471,7 @@ async def cmd_ls(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.effective_message.reply_text("\n".join(lines), parse_mode="Markdown")
 
 
-@auth_required
-async def cmd_file(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Safely reads or downloads a file from the project directory."""
-    if len(context.args) < 2:
-        await update.effective_message.reply_text("Usage: `/file <project_alias> <relative_filepath>`", parse_mode="Markdown")
-        return
-
-    alias = context.args[0].lower()
-    file_rel_path = context.args[1]
-
+async def _exec_file(update: Update, context: ContextTypes.DEFAULT_TYPE, alias: str, file_rel_path: str):
     config: Config = context.bot_data["config"]
     proj = config.get_project(alias)
     if not proj:
@@ -550,7 +489,6 @@ async def cmd_file(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
 
     file_size = target_file.stat().st_size
-    # If file is larger than 50KB or cannot be decoded as utf-8 text, send as file attachment
     if file_size > path_guard.MAX_INLINE_FILE_SIZE:
         await update.effective_message.reply_text(f"📦 Sending large file ({file_size // 1024} KB) as document...")
         with open(target_file, "rb") as f:
@@ -562,21 +500,11 @@ async def cmd_file(update: Update, context: ContextTypes.DEFAULT_TYPE):
         ext = target_file.suffix.lstrip(".")
         await _reply_safe(update, content, as_code=True, lang=ext)
     except UnicodeDecodeError:
-        # Binary file fallback
         with open(target_file, "rb") as f:
             await update.effective_message.reply_document(document=f, filename=target_file.name)
 
 
-@auth_required
-async def cmd_open(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Launches the project or file in the desktop editor (e.g. VS Code, Antigravity)."""
-    if not context.args:
-        await update.effective_message.reply_text("Usage: `/open <project_alias> [relative_filepath]`", parse_mode="Markdown")
-        return
-
-    alias = context.args[0].lower()
-    rel_path = context.args[1] if len(context.args) > 1 else ""
-
+async def _exec_open(update: Update, context: ContextTypes.DEFAULT_TYPE, alias: str, rel_path: str = ""):
     config: Config = context.bot_data["config"]
     proj = config.get_project(alias)
     if not proj:
@@ -591,7 +519,6 @@ async def cmd_open(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     ide_cmd = config.ide_command
     try:
-        # Non-blocking desktop launch
         subprocess.Popen([ide_cmd, str(target_path)], shell=(os.name == "nt"))
         await update.effective_message.reply_text(
             f"🖥️ *Desktop IDE Launched!*\n\n"
@@ -601,6 +528,313 @@ async def cmd_open(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
     except Exception as e:
         await update.effective_message.reply_text(f"❌ Failed to launch IDE `{ide_cmd}`:\n{str(e)}")
+
+
+@auth_required
+async def cmd_status(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Shows git status of the project."""
+    context.user_data.pop("pending", None)
+    if not context.args:
+        await _prompt_project_selection(update, context, "status", "📊 *Git Durumu (`/status`)*")
+        return
+
+    await _exec_status(update, context, context.args[0].lower())
+
+
+@auth_required
+async def cmd_diff(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Shows git diff of changes in the project."""
+    context.user_data.pop("pending", None)
+    if not context.args:
+        await _prompt_project_selection(update, context, "diff", "🔍 *Kod Değişiklikleri (`/diff`)*")
+        return
+
+    await _exec_diff(update, context, context.args[0].lower())
+
+
+@auth_required
+async def cmd_push(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Stages all changes, creates a commit and pushes current branch to origin."""
+    context.user_data.pop("pending", None)
+    if not context.args:
+        await _prompt_project_selection(update, context, "push", "🚀 *Git Commit & Push (`/push`)*")
+        return
+
+    alias = context.args[0].lower()
+    commit_msg = " ".join(context.args[1:]).strip() if len(context.args) > 1 else None
+    await _exec_push(update, context, alias, commit_msg)
+
+
+@auth_required
+async def cmd_ai(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Answers general technical, coding, or architecture questions directly without any project context."""
+    context.user_data.pop("pending", None)
+    if not context.args:
+        context.user_data["pending"] = {"cmd": "ai"}
+        keyboard = InlineKeyboardMarkup([[InlineKeyboardButton("❌ İptal", callback_data="wiz:cancel")]])
+        await update.effective_message.reply_text(
+            "💡 *Genel AI Danışmanı*\n\n"
+            "Sorunuzu şimdi normal bir mesaj olarak yazıp gönderin:",
+            reply_markup=keyboard,
+            parse_mode="Markdown",
+        )
+        return
+
+    question = " ".join(context.args).strip()
+    await _exec_ai(update, context, question)
+
+
+@auth_required
+async def cmd_ask(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """
+    Executes read-only code analysis if first argument matches a configured project.
+    Otherwise, gracefully falls back to answering as a general AI advisory question.
+    """
+    context.user_data.pop("pending", None)
+    if not context.args:
+        await _prompt_project_selection(
+            update,
+            context,
+            "ask",
+            "🔍 *Kod Analizi / Soru Sor (`/ask`)*",
+            include_general=True,
+        )
+        return
+
+    config: Config = context.bot_data["config"]
+    first_arg = context.args[0].lower()
+    proj = config.get_project(first_arg)
+
+    if proj:
+        if len(context.args) < 2:
+            context.user_data["pending"] = {"cmd": "ask", "project": first_arg}
+            keyboard = InlineKeyboardMarkup([[InlineKeyboardButton("❌ İptal", callback_data="wiz:cancel")]])
+            await update.effective_message.reply_text(
+                f"🔍 *`{first_arg}`* projesi seçildi.\n\n"
+                "Bu proje hakkında ne sormak istiyorsunuz? Şimdi yazıp gönderin:",
+                reply_markup=keyboard,
+                parse_mode="Markdown",
+            )
+            return
+
+        question = " ".join(context.args[1:]).strip()
+        await _exec_ask(update, context, first_arg, question)
+    else:
+        full_question = " ".join(context.args).strip()
+        await _exec_ai(update, context, full_question)
+
+
+@auth_required
+async def cmd_do(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Safely executes code modifications on a new mobile branch."""
+    context.user_data.pop("pending", None)
+    if not context.args:
+        await _prompt_project_selection(update, context, "do", "🛠️ *AI Kod Düzenleme (`/do`)*")
+        return
+
+    alias = context.args[0].lower()
+    if len(context.args) < 2:
+        config: Config = context.bot_data["config"]
+        if not config.get_project(alias):
+            await update.effective_message.reply_text(f"❌ Unknown project: `{alias}`", parse_mode="Markdown")
+            return
+        context.user_data["pending"] = {"cmd": "do", "project": alias}
+        keyboard = InlineKeyboardMarkup([[InlineKeyboardButton("❌ İptal", callback_data="wiz:cancel")]])
+        await update.effective_message.reply_text(
+            f"🛠️ *`{alias}`* projesi seçildi.\n\n"
+            "Yapılmasını istediğiniz kod değişikliğini şimdi yazıp gönderin:",
+            reply_markup=keyboard,
+            parse_mode="Markdown",
+        )
+        return
+
+    instruction = " ".join(context.args[1:]).strip()
+    await _exec_do(update, context, alias, instruction)
+
+
+@auth_required
+async def cmd_ls(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Safely lists files and folders inside project directory."""
+    context.user_data.pop("pending", None)
+    if not context.args:
+        await _prompt_project_selection(update, context, "ls", "📂 *Dosya Gezgini (`/ls`)*")
+        return
+
+    alias = context.args[0].lower()
+    sub_path = context.args[1] if len(context.args) > 1 else ""
+    await _exec_ls(update, context, alias, sub_path)
+
+
+@auth_required
+async def cmd_file(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Safely reads or downloads a file from the project directory."""
+    context.user_data.pop("pending", None)
+    if not context.args:
+        await _prompt_project_selection(update, context, "file", "📄 *Dosya Okuma / İndirme (`/file`)*")
+        return
+
+    alias = context.args[0].lower()
+    if len(context.args) < 2:
+        config: Config = context.bot_data["config"]
+        if not config.get_project(alias):
+            await update.effective_message.reply_text(f"❌ Unknown project: `{alias}`", parse_mode="Markdown")
+            return
+        context.user_data["pending"] = {"cmd": "file", "project": alias}
+        keyboard = InlineKeyboardMarkup([[InlineKeyboardButton("❌ İptal", callback_data="wiz:cancel")]])
+        await update.effective_message.reply_text(
+            f"📄 *`{alias}`* projesi seçildi.\n\n"
+            "Okumak/indirmek istediğiniz dosya yolunu yazın (örn: `main.py` veya `src/config.py`):",
+            reply_markup=keyboard,
+            parse_mode="Markdown",
+        )
+        return
+
+    await _exec_file(update, context, alias, context.args[1])
+
+
+@auth_required
+async def cmd_open(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Launches the project or file in the desktop editor (e.g. VS Code, Antigravity)."""
+    context.user_data.pop("pending", None)
+    if not context.args:
+        await _prompt_project_selection(update, context, "open", "🖥️ *Masaüstü IDE Başlatıcı (`/open`)*")
+        return
+
+    alias = context.args[0].lower()
+    rel_path = context.args[1] if len(context.args) > 1 else ""
+    await _exec_open(update, context, alias, rel_path)
+
+
+@auth_required
+async def cmd_cancel(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Cancels any pending interactive command."""
+    pending = context.user_data.pop("pending", None)
+    if pending:
+        await update.effective_message.reply_text("❌ Bekleyen işlem iptal edildi.")
+    else:
+        await update.effective_message.reply_text("ℹ️ Şu anda bekleyen bir işlem yok.")
+
+
+async def cb_wizard(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Handles inline button callbacks for the interactive command wizard."""
+    query = update.callback_query
+    if not query:
+        return
+    await query.answer()
+
+    config: Config = context.bot_data["config"]
+    if not config.is_user_authorized(query.from_user.id):
+        return
+
+    data = query.data or ""
+    if data == "wiz:cancel":
+        context.user_data.pop("pending", None)
+        await query.edit_message_text("❌ İşlem iptal edildi.")
+        return
+
+    if data.startswith("wiz:push_default:"):
+        alias = data.split(":", 2)[2]
+        context.user_data.pop("pending", None)
+        await query.edit_message_text(f"🚀 `{alias}` varsayılan commit mesajıyla push ediliyor...", parse_mode="Markdown")
+        await _exec_push(update, context, alias, None)
+        return
+
+    parts = data.split(":", 2)
+    if len(parts) != 3:
+        return
+    _, cmd, alias = parts
+
+    if alias == "__general__" and cmd == "ask":
+        context.user_data["pending"] = {"cmd": "ai"}
+        keyboard = InlineKeyboardMarkup([[InlineKeyboardButton("❌ İptal", callback_data="wiz:cancel")]])
+        await query.edit_message_text(
+            "💡 *Genel AI Danışmanı*\n\n"
+            "Sorunuzu şimdi normal bir mesaj olarak yazıp gönderin:",
+            reply_markup=keyboard,
+            parse_mode="Markdown",
+        )
+        return
+
+    # Single-step commands (execute immediately on project click)
+    if cmd == "status":
+        await query.edit_message_text(f"📊 `{alias}` durumu getiriliyor...", parse_mode="Markdown")
+        await _exec_status(update, context, alias)
+    elif cmd == "diff":
+        await query.edit_message_text(f"🔍 `{alias}` değişiklikleri getiriliyor...", parse_mode="Markdown")
+        await _exec_diff(update, context, alias)
+    elif cmd == "ls":
+        await query.edit_message_text(f"📂 `{alias}` dosyaları listeleniyor...", parse_mode="Markdown")
+        await _exec_ls(update, context, alias, "")
+    elif cmd == "open":
+        await query.edit_message_text(f"🖥️ `{alias}` IDE'de açılıyor...", parse_mode="Markdown")
+        await _exec_open(update, context, alias, "")
+
+    # Two-step commands (ask for text input after project selection)
+    elif cmd == "ask":
+        context.user_data["pending"] = {"cmd": "ask", "project": alias}
+        keyboard = InlineKeyboardMarkup([[InlineKeyboardButton("❌ İptal", callback_data="wiz:cancel")]])
+        await query.edit_message_text(
+            f"🔍 *`{alias}`* projesi seçildi.\n\n"
+            "Bu proje hakkında ne sormak istiyorsunuz? Şimdi yazıp gönderin:",
+            reply_markup=keyboard,
+            parse_mode="Markdown",
+        )
+    elif cmd == "do":
+        context.user_data["pending"] = {"cmd": "do", "project": alias}
+        keyboard = InlineKeyboardMarkup([[InlineKeyboardButton("❌ İptal", callback_data="wiz:cancel")]])
+        await query.edit_message_text(
+            f"🛠️ *`{alias}`* projesi seçildi.\n\n"
+            "Yapılmasını istediğiniz kod değişikliğini şimdi yazıp gönderin:",
+            reply_markup=keyboard,
+            parse_mode="Markdown",
+        )
+    elif cmd == "file":
+        context.user_data["pending"] = {"cmd": "file", "project": alias}
+        keyboard = InlineKeyboardMarkup([[InlineKeyboardButton("❌ İptal", callback_data="wiz:cancel")]])
+        await query.edit_message_text(
+            f"📄 *`{alias}`* projesi seçildi.\n\n"
+            "Okumak/indirmek istediğiniz dosya yolunu yazın (örn: `main.py` veya `src/config.py`):",
+            reply_markup=keyboard,
+            parse_mode="Markdown",
+        )
+    elif cmd == "push":
+        context.user_data["pending"] = {"cmd": "push", "project": alias}
+        keyboard = InlineKeyboardMarkup([
+            [InlineKeyboardButton("🚀 Varsayılan Mesajla Push Et", callback_data=f"wiz:push_default:{alias}")],
+            [InlineKeyboardButton("❌ İptal", callback_data="wiz:cancel")],
+        ])
+        await query.edit_message_text(
+            f"🚀 *`{alias}`* projesi seçildi.\n\n"
+            "Özel bir commit mesajı yazıp gönderebilir veya aşağıdaki butona basarak varsayılan mesajla push edebilirsiniz:",
+            reply_markup=keyboard,
+            parse_mode="Markdown",
+        )
+
+
+@auth_required
+async def handle_pending_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Captures plain text replies when a command is waiting for user input."""
+    pending = context.user_data.pop("pending", None)
+    if not pending:
+        return
+
+    text = (update.effective_message.text or "").strip()
+    if not text:
+        return
+
+    cmd = pending.get("cmd")
+    alias = pending.get("project")
+
+    if cmd == "ai":
+        await _exec_ai(update, context, text)
+    elif cmd == "ask" and alias:
+        await _exec_ask(update, context, alias, text)
+    elif cmd == "do" and alias:
+        await _exec_do(update, context, alias, text)
+    elif cmd == "file" and alias:
+        await _exec_file(update, context, alias, text)
+    elif cmd == "push" and alias:
+        await _exec_push(update, context, alias, text)
 
 
 async def post_init(application: Application):
@@ -618,6 +852,7 @@ async def post_init(application: Application):
         BotCommand("ls", "<proje> [klasör] Dosya ve klasörleri listele"),
         BotCommand("file", "<proje> <yol> Dosya içeriğini oku veya indir"),
         BotCommand("open", "<proje> [yol] Masaüstü IDE ile projeyi aç"),
+        BotCommand("cancel", "Bekleyen işlemi iptal et"),
     ]
     await application.bot.set_my_commands(commands)
 
@@ -638,6 +873,7 @@ def setup_application(config: Config) -> Application:
     app.add_handler(CommandHandler("start", cmd_start))
     app.add_handler(CommandHandler("engine", cmd_engine))
     app.add_handler(CallbackQueryHandler(cb_engine_select, pattern=r"^engine:"))
+    app.add_handler(CallbackQueryHandler(cb_wizard, pattern=r"^wiz:"))
     app.add_handler(CommandHandler("ai", cmd_ai))
     app.add_handler(CommandHandler("projects", cmd_projects))
     app.add_handler(CommandHandler("status", cmd_status))
@@ -648,5 +884,7 @@ def setup_application(config: Config) -> Application:
     app.add_handler(CommandHandler("ls", cmd_ls))
     app.add_handler(CommandHandler("file", cmd_file))
     app.add_handler(CommandHandler("open", cmd_open))
+    app.add_handler(CommandHandler("cancel", cmd_cancel))
+    app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_pending_text))
 
     return app
