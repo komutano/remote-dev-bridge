@@ -38,9 +38,18 @@ Bilgisayarınızda VS Code veya Antigravity'nin açık olmasına gerek yoktur. A
 ### 1. Evrensel AI Motor Desteği
 - **Doğrudan Google AI Studio (`AI_ENGINE=gemini-direct`):** Bilgisayarınıza hiçbir harici npm/pip CLI paketi kurmadan, yalnızca Google AI Studio'dan aldığınız ücretsiz API anahtarıyla çalışır. Gemini'nin devasa 1 Milyon+ token penceresiyle tüm projeyi tek seferde analiz eder.
 - **Resmi Gemini CLI (`AI_ENGINE=gemini`):** Google'ın terminal tabanlı resmi CLI aracını çalıştırır.
-- **Claude Code CLI (`AI_ENGINE=claude`):** Anthropic'in otonom kodlama ajanını non-interactive parametrelerle çalıştırır.
-- **OpenCode & NVIDIA NIM (`AI_ENGINE=opencode`):** OpenAI-uyumlu standart sayesinde **NVIDIA NIM** (Llama 3.3 70B, DeepSeek R1/V3), Groq veya yerel Ollama modellerini bağlayarak çalıştırır.
+- **Claude Code CLI (`AI_ENGINE=claude`):** Anthropic'in otonom kodlama ajanını hem tek seferlik komutlarda (`-p`) hem de yarım kalan işlere devam etmede (`/resume` ➡️ `claude --continue`) çalıştırır.
+- **OpenCode & NVIDIA NIM (`AI_ENGINE=opencode` / `nvidia`):** OpenAI-uyumlu standart sayesinde **NVIDIA NIM** (Nemotron, Llama, Mistral), Groq veya yerel Ollama modellerini bağlayarak çalıştırır.
 - **Özel Komut Şablonları (`AI_ENGINE=custom`):** Aider veya kendi geliştirdiğiniz özel betikleri bağlayabilirsiniz.
+
+### 🧪 Canlı Test Edilmiş Gerçek Kullanım Senaryosu (Yeni Başlayanlar İçin Özet)
+Bu sistem **Google Gemini**, **NVIDIA NIM** ve **Claude Code CLI** motorlarının üçüyle de Windows 11 üzerinde gerçek projelerde test edilmiş ve doğrulanmıştır:
+- **Yarım Kalan İşe Dışarıdan Devam Etme (`/resume`):** Diyelim ki bilgisayarınızda Claude Code ile bir proje üzerinde çalışıyordunuz, işiniz yarım kaldı ve evden/ofisten çıkmanız gerekti.
+  1. Yolda telefonunuzdan Telegram'a girip **`/resume`** komutuna basarsınız.
+  2. Karşınıza çıkan butonlardan projenizi seçersiniz.
+  3. Normal bir arkadaşınıza mesaj yazar gibi *"Ne durumdasın, neleri bitirdin?"* yazarsınız.
+  4. Bilgisayarınızdaki Claude Code kaldığı son konuşmayı otomatik hatırlar; **o ana kadar tamamladığı işleri, geçtiği testleri, kalan görevleri ve cevapsız kalan sorularını** düzenli bir özet halinde telefonunuza gönderir. Siz de aynı yerden yanıt vererek işi devam ettirirsiniz!
+- **Tek Tuşla Motor Değiştirme (`/engine`):** Bir motor meşgul olduğunda bilgisayar başına geçmeden `/engine` yazıp ekrandaki butonlarla anında Google, NVIDIA veya Claude arasında geçiş yapabilirsiniz.
 
 ### 2. Mobilden Eksiksiz Git Döngüsü
 - **/do `<proje> <talimat>`:** Ana dalınızı korumak için otomatik olarak `mobile/YYYYMMDD-HHMMSS` formatında izole bir Git dalı açar, talimatı çalıştırır ve etkilenen dosyaların özetini döner.

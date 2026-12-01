@@ -38,9 +38,14 @@ You do **not** need VS Code or Antigravity open on your desktop to use this brid
 ### 1. Universal AI Engine Support
 - **Direct Google AI Studio (`AI_ENGINE=gemini-direct`):** Zero setup required. Plug in your free Google AI Studio key and harness Gemini's 1M+ context window to inspect entire repositories without installing npm/pip CLI wrappers.
 - **Official Gemini CLI (`AI_ENGINE=gemini`):** Seamless terminal execution of Google's CLI tools.
-- **Claude Code CLI (`AI_ENGINE=claude`):** Run Anthropic's agentic CLI with automated non-interactive flags.
-- **OpenCode & NVIDIA NIM (`AI_ENGINE=opencode`):** Connect to NVIDIA's high-performance AI inference (Llama 3.3 70B, DeepSeek R1/V3) or local Ollama models using the standard OpenAI-compatible protocol.
+- **Claude Code CLI (`AI_ENGINE=claude`):** Run Anthropic's agentic CLI both for single commands (`-p`) and for resuming previous local sessions (`/resume` ➡️ `claude --continue`).
+- **OpenCode & NVIDIA NIM (`AI_ENGINE=opencode` / `nvidia`):** Connect to NVIDIA's high-performance AI inference (Nemotron, Llama, Mistral) or local Ollama models using the standard OpenAI-compatible protocol.
 - **Custom Scripting (`AI_ENGINE=custom`):** Plug in Aider, aider-chat, or your proprietary shell scripts.
+
+### 🧪 Live-Tested Multi-Engine Workflow
+Verified in real-world Windows 11 environments across **Google AI Studio (Gemini)**, **NVIDIA NIM**, and **Claude Code CLI**:
+- **Resuming Interrupted Claude Code Sessions (`/resume`):** Suppose you were working on a local project with Claude Code on your PC and had to step away. From your phone, simply tap **`/resume`**, select your project button, and ask *"Where did we leave off?"* as a normal text message. Claude Code automatically loads its latest local session context—reporting completed tasks, test results, pending work, and any unanswered questions—so you can reply and keep moving remotely.
+- **Instant Engine Switching (`/engine`):** Switch live between Google Gemini, NVIDIA NIM, and Claude Code using inline Telegram buttons without editing `.env` or restarting the bot.
 
 ### 2. Complete End-to-End Git Workflow from Telegram
 - **/do `<project> <instruction>`:** Automatically creates an isolated git branch (`mobile/YYYYMMDD-HHMMSS`), runs the instruction, and returns a summary of touched files.
