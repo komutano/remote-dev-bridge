@@ -171,6 +171,7 @@ python main.py
 
 RemoteDevBridge automatically registers all available commands with Telegram's servers on startup (`set_my_commands`):
 - **Menu Button:** A blue `[Menu]` button appears right next to the text input box in your Telegram mobile app.
+- **One-Tap Interactive Wizard:** Even if tapping a command sends it immediately without arguments, the bot presents **clickable project buttons** and prompts you to type your question or instruction as a plain reply (`/cancel` to abort).
 - **Autocompletion:** Tap the menu button or type `/` in the chat to see a popup list of all commands and descriptions.
 - **Cache Refresh:** If the button does not appear immediately, either type `/` once in the chat or restart your Telegram app to refresh its local cache.
 
@@ -184,14 +185,16 @@ RemoteDevBridge automatically registers all available commands with Telegram's s
 | `/engine [name]` | **AI Engine Switcher:** Switch between Google Gemini, NVIDIA NIM, and Claude via buttons or text |
 | `/ai <question>` | **General AI Advisory:** Ask anything without a project (algorithms, architecture, coding) |
 | `/projects` | List all configured project aliases and directory health |
-| `/status <proj>` | Check branch name and working tree status |
+| `/status <proj>` | **Git Status:** Check branch name and working tree changes (does not invoke AI) |
 | `/diff <proj>` | Inspect line-by-line differences of unstaged/staged edits |
 | `/push <proj> [msg]` | Stage all changes, commit, and push branch to origin |
 | `/ask [proj] <q>` | Analyze project codebase (falls back to general question if no project given) |
 | `/do <proj> <inst>` | Auto-branch and apply code modifications with AI |
+| `/resume <proj> <msg>` | **Resume Session:** Continue the latest Claude Code conversation (`--continue`) in the project folder |
 | `/ls <proj> [dir]` | Explore folders (traversal-safe, ignores build artifacts) |
 | `/file <proj> <path>` | Read source files or download documents |
 | `/open <proj> [path]` | Open target project/file in your desktop IDE |
+| `/cancel` | Cancel any pending interactive command |
 
 ---
 

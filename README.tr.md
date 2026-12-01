@@ -173,21 +173,26 @@ python main.py
 Telefonda komutları tek tek elle yazmakla uğraşmamanız için RemoteDevBridge, açıldığı anda tüm komutları Telegram sunucularına otomatik olarak kaydeder (`set_my_commands`).
 
 - **Menü Butonu:** Telegram'da botunuzun sohbet ekranını açtığınızda mesaj çubuğunun sol altında mavi bir **`[Menü]`** butonu belirir.
+- **Tek Tıkla İnteraktif Sihirbaz:** Menüden bir komuta dokunduğunuzda komut yanına metin yazamadan gitse bile sorun olmaz! Bot otomatik olarak size **tıklanabilir proje butonları** gösterir ve ardından sorunuzu/talimatınızı normal bir mesaj olarak yazmanızı bekler (`/cancel` ile iptal edebilirsiniz).
 - **Otomatik Tamamlama:** Butona bastığınızda veya klavyeden sadece tek bir **`/`** yazdığınızda tüm komutlar açıklamalarıyla birlikte listelenir; tek tıkla seçip parametrenizi ekleyebilirsiniz.
 - **Menü Hemen Görünmezse:** Telegram mobil uygulaması arayüzü önbelleğe alabilir. Menünün belirmesi için sohbet çubuğuna bir kez `/` yazmanız veya Telegram uygulamasını kapatıp tekrar açmanız yeterlidir.
 
 Dilerseniz `@BotFather` üzerinden `/setcommands` komutunu kullanarak şu hazır listeyi yapıştırıp menüyü kalıcı da kılabilirsiniz:
 ```text
 start - Bot durumu ve yardım menüsü
+engine - [ad] AI motorunu butonla veya yazarak değiştir
+ai - <soru> Genel AI danışmanı (algoritmalar, mimari, serbest soru)
 projects - Tanımlı projeleri listele
 status - <proje> Git dalı ve temizlik durumu
 diff - <proje> Yapılan değişiklikleri göster
 push - <proje> [mesaj] Değişiklikleri commit ve push et
-ask - <proje> <soru> Salt okunur kod analizi
+ask - [proje] <soru> Kod analizi veya genel soru
 do - <proje> <talimat> Dal açarak AI ile kod yazdır
+resume - <proje> <yanıt> Yarım kalan Claude Code oturumuna devam et
 ls - <proje> [klasör] Dosya ve klasörleri listele
 file - <proje> <yol> Dosya içeriğini oku veya indir
 open - <proje> [yol] Masaüstü IDE ile projeyi aç
+cancel - Bekleyen işlemi iptal et
 ```
 
 ---
@@ -197,17 +202,19 @@ open - <proje> [yol] Masaüstü IDE ile projeyi aç
 | Komut | Açıklama |
 | :--- | :--- |
 | `/start` | Bot durumu, aktif motor ve yardım menüsü |
-| `/engine [ad]` | **AI Motoru Seçimi:** Butonlara dokunarak veya yazarak motor değiştirme (`nvidia`, `gemini-direct`) |
+| `/engine [ad]` | **AI Motoru Seçimi:** Butonlara dokunarak veya yazarak motor değiştirme (`nvidia`, `gemini-direct`, `claude`) |
 | `/ai <soru>` | **Genel AI Danışmanı:** Projesiz serbest soru sorma (algoritmalar, mimari, hata çözümü, kodlama) |
 | `/projects` | Tanımlı projelerin takma adları ve dizin durumları |
-| `/status <proje>` | Git dal adı ve çalışma ağacı durumunu gösterir |
+| `/status <proje>` | **Git Durumu:** Sadece projenin Git dalını ve değişen dosyaları gösterir (AI çalıştırmaz) |
 | `/diff <proje>` | Yapılan değişikliklerin satır satır farklarını (`git diff`) döner |
 | `/push <proje> [mesaj]` | Değişiklikleri sahneler, commit atar ve remote'a push eder |
 | `/ask [proje] <soru>` | Kod tabanını analiz eder (proje yazılmazsa otomatik genel soruya geçer) |
 | `/do <proje> <talimat>` | Güvenli yeni dal açarak AI'a kod yazdırır |
+| `/resume <proje> <yanıt>` | **Oturuma Devam Et:** İlgili klasörde yarım kalan son Claude Code konuşmasını (`--continue`) sürdürür |
 | `/ls <proje> [klasor]` | Proje içi dosya ve klasörleri güvenle listeler |
 | `/file <proje> <yol>` | Dosya içeriğini okur veya belge olarak telefona indirir |
 | `/open <proje> [yol]` | Bilgisayarınızda projeyi veya dosyayı IDE ile açar |
+| `/cancel` | İnteraktif sihirbazda bekleyen işlemi iptal eder |
 
 ---
 
