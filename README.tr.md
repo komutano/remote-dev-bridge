@@ -247,6 +247,8 @@ RemoteDevBridge, mobil uzaktan kodlama ve otonom yazılım geliştirme deneyimin
 
 - [ ] **v1.5 (Yakında - Geliştirme Aşamasında):**
   - 🔄 **İnteraktif Terminal Köprüsü (Human-in-the-Loop PTY):** Claude Code veya CLI ajanları çalışırken durup onay istediğinde (*"Değişikliği onaylıyor musunuz? (Y/n)"*), sorunun Telegram'a butonlarla (`[ ✅ Onayla ]` / `[ ❌ Reddet ]`) gelmesi ve verilen yanıtın gerçek zamanlı olarak bilgisayardaki terminale aktarılması.
+    - *Güvenlik Tasarımı:* Her onay isteği tek kullanımlık bir `request_id` (nonce) taşır; eski mesajlardaki butonlar veya yanlış mesaja yazılan yanıtlar kesinlikle yeni bir komutu tetikleyemez.
+    - *Tam Şeffaflık:* Onay mesajında hedef klasör yolu ve çalıştırılacak komutun **tamamı** (sonu kısaltılmadan) telefonda açıkça gösterilir.
   - 🔄 **Çoklu Kanal Desteği:** Discord Botu ve Slack webhook adaptörleri.
 
 - [ ] **v2.0 (Planlanan Gelecek Hedefleri):**

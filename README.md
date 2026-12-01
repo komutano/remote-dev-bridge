@@ -223,6 +223,8 @@ RemoteDevBridge is evolving rapidly to deliver the ultimate mobile development a
 
 - [ ] **v1.5 (In Progress):**
   - 🔄 **Interactive Human-in-the-Loop PTY Bridge:** Stream interactive CLI prompts (Claude Code, Aider, OpenCode) directly to Telegram. When an agent pauses to ask for confirmation (*"Proceed with file edit? (Y/n)"*), interactive buttons (`[ ✅ Approve ]` / `[ ❌ Reject ]`) appear in chat, and responses are piped to the terminal in real-time.
+    - *Single-Use Request Binding:* Every approval prompt is bound to a one-time `request_id` (nonce) so stale buttons or replies cannot accidentally approve a newer pending command.
+    - *Full Command Transparency:* Both the target working directory and the **complete, untruncated command** are displayed on mobile before approval.
   - 🔄 **Multi-Channel Adapters:** Discord bot and Slack webhook integrations.
 
 - [ ] **v2.0 (Planned Milestones):**
