@@ -3,6 +3,7 @@ import functools
 import io
 import os
 import subprocess
+import uuid
 from datetime import datetime
 from pathlib import Path
 from typing import Callable
@@ -229,22 +230,39 @@ async def cmd_projects(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.effective_message.reply_text("\n".join(lines), parse_mode="Markdown")
 
 
-def _build_project_keyboard(cmd: str, config: Config, include_general: bool = False) -> InlineKeyboardMarkup:
-    """Builds inline project selection buttons for interactive command wizard."""
+def _new_wiz_token(context: ContextTypes.DEFAULT_TYPE) -> str:
+    """Generates and stores a single-use nonce token for interactive wizard messages."""
+    token = uuid.uuid4().hex[:8]
+    context.user_data["active_wiz_token"] = token
+    return token
+
+
+def _clear_wiz_state(context: ContextTypes.DEFAULT_TYPE):
+    """Clears any pending interactive state and invalidates active wizard buttons."""
+    context.user_data.pop("pending", None)
+    context.user_data.pop("active_wiz_token", None)
+
+
+def _cancel_keyboard(token: str) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup([[InlineKeyboardButton("❌ İptal", callback_data=f"wiz:{token}:cancel")]])
+
+
+def _build_project_keyboard(cmd: str, config: Config, token: str, include_general: bool = False) -> InlineKeyboardMarkup:
+    """Builds inline project selection buttons bound to a single-use wizard token."""
     buttons = []
     if include_general:
-        buttons.append([InlineKeyboardButton("💡 Projesiz Genel Soru Sor", callback_data=f"wiz:{cmd}:__general__")])
+        buttons.append([InlineKeyboardButton("💡 Projesiz Genel Soru Sor", callback_data=f"wiz:{token}:{cmd}:__general__")])
 
     row = []
     for alias in config.projects.keys():
-        row.append(InlineKeyboardButton(f"📁 {alias}", callback_data=f"wiz:{cmd}:{alias}"))
+        row.append(InlineKeyboardButton(f"📁 {alias}", callback_data=f"wiz:{token}:{cmd}:{alias}"))
         if len(row) == 2:
             buttons.append(row)
             row = []
     if row:
         buttons.append(row)
 
-    buttons.append([InlineKeyboardButton("❌ İptal", callback_data="wiz:cancel")])
+    buttons.append([InlineKeyboardButton("❌ İptal", callback_data=f"wiz:{token}:cancel")])
     return InlineKeyboardMarkup(buttons)
 
 
@@ -255,7 +273,7 @@ async def _prompt_project_selection(
     title: str,
     include_general: bool = False,
 ):
-    """Prompts user to pick a project using inline buttons."""
+    """Prompts user to pick a project using single-use inline buttons."""
     config: Config = context.bot_data["config"]
     if not config.projects and not include_general:
         await update.effective_message.reply_text(
@@ -264,7 +282,8 @@ async def _prompt_project_selection(
         )
         return
 
-    keyboard = _build_project_keyboard(cmd, config, include_general=include_general)
+    token = _new_wiz_token(context)
+    keyboard = _build_project_keyboard(cmd, config, token, include_general=include_general)
     await update.effective_message.reply_text(
         f"{title}\n\n👇 Lütfen aşağıdan bir proje seçin:",
         reply_markup=keyboard,
@@ -567,10 +586,40 @@ async def _exec_open(update: Update, context: ContextTypes.DEFAULT_TYPE, alias: 
         await update.effective_message.reply_text(f"❌ Failed to launch IDE `{ide_cmd}`:\n{str(e)}")
 
 
+async def _send_pending_prompt(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE,
+    cmd: str,
+    prompt_text: str,
+    alias: str | None = None,
+    edit_query=None,
+    extra_buttons: list | None = None,
+):
+    """Sends or edits a wizard prompt bound to a single-use token and message ID."""
+    token = _new_wiz_token(context)
+    buttons = list(extra_buttons) if extra_buttons else []
+    buttons.append([InlineKeyboardButton("❌ İptal", callback_data=f"wiz:{token}:cancel")])
+    keyboard = InlineKeyboardMarkup(buttons)
+
+    if edit_query is not None:
+        sent = await edit_query.edit_message_text(prompt_text, reply_markup=keyboard, parse_mode="Markdown")
+        msg_id = sent.message_id if sent else edit_query.message.message_id
+    else:
+        sent = await update.effective_message.reply_text(prompt_text, reply_markup=keyboard, parse_mode="Markdown")
+        msg_id = sent.message_id
+
+    context.user_data["pending"] = {
+        "cmd": cmd,
+        "project": alias,
+        "token": token,
+        "prompt_msg_id": msg_id,
+    }
+
+
 @auth_required
 async def cmd_status(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Shows git status of the project."""
-    context.user_data.pop("pending", None)
+    _clear_wiz_state(context)
     if not context.args:
         await _prompt_project_selection(update, context, "status", "📊 *Git Durumu (`/status`)*")
         return
@@ -581,7 +630,7 @@ async def cmd_status(update: Update, context: ContextTypes.DEFAULT_TYPE):
 @auth_required
 async def cmd_diff(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Shows git diff of changes in the project."""
-    context.user_data.pop("pending", None)
+    _clear_wiz_state(context)
     if not context.args:
         await _prompt_project_selection(update, context, "diff", "🔍 *Kod Değişiklikleri (`/diff`)*")
         return
@@ -592,7 +641,7 @@ async def cmd_diff(update: Update, context: ContextTypes.DEFAULT_TYPE):
 @auth_required
 async def cmd_push(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Stages all changes, creates a commit and pushes current branch to origin."""
-    context.user_data.pop("pending", None)
+    _clear_wiz_state(context)
     if not context.args:
         await _prompt_project_selection(update, context, "push", "🚀 *Git Commit & Push (`/push`)*")
         return
@@ -605,15 +654,13 @@ async def cmd_push(update: Update, context: ContextTypes.DEFAULT_TYPE):
 @auth_required
 async def cmd_ai(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Answers general technical, coding, or architecture questions directly without any project context."""
-    context.user_data.pop("pending", None)
+    _clear_wiz_state(context)
     if not context.args:
-        context.user_data["pending"] = {"cmd": "ai"}
-        keyboard = InlineKeyboardMarkup([[InlineKeyboardButton("❌ İptal", callback_data="wiz:cancel")]])
-        await update.effective_message.reply_text(
-            "💡 *Genel AI Danışmanı*\n\n"
-            "Sorunuzu şimdi normal bir mesaj olarak yazıp gönderin:",
-            reply_markup=keyboard,
-            parse_mode="Markdown",
+        await _send_pending_prompt(
+            update,
+            context,
+            "ai",
+            "💡 *Genel AI Danışmanı*\n\nSorunuzu şimdi normal bir mesaj olarak yazıp gönderin:",
         )
         return
 
@@ -627,7 +674,7 @@ async def cmd_ask(update: Update, context: ContextTypes.DEFAULT_TYPE):
     Executes read-only code analysis if first argument matches a configured project.
     Otherwise, gracefully falls back to answering as a general AI advisory question.
     """
-    context.user_data.pop("pending", None)
+    _clear_wiz_state(context)
     if not context.args:
         await _prompt_project_selection(
             update,
@@ -644,13 +691,12 @@ async def cmd_ask(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     if proj:
         if len(context.args) < 2:
-            context.user_data["pending"] = {"cmd": "ask", "project": first_arg}
-            keyboard = InlineKeyboardMarkup([[InlineKeyboardButton("❌ İptal", callback_data="wiz:cancel")]])
-            await update.effective_message.reply_text(
-                f"🔍 *`{first_arg}`* projesi seçildi.\n\n"
-                "Bu proje hakkında ne sormak istiyorsunuz? Şimdi yazıp gönderin:",
-                reply_markup=keyboard,
-                parse_mode="Markdown",
+            await _send_pending_prompt(
+                update,
+                context,
+                "ask",
+                f"🔍 *`{first_arg}`* projesi seçildi.\n\nBu proje hakkında ne sormak istiyorsunuz? Şimdi yazıp gönderin:",
+                alias=first_arg,
             )
             return
 
@@ -664,7 +710,7 @@ async def cmd_ask(update: Update, context: ContextTypes.DEFAULT_TYPE):
 @auth_required
 async def cmd_do(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Safely executes code modifications on a new mobile branch."""
-    context.user_data.pop("pending", None)
+    _clear_wiz_state(context)
     if not context.args:
         await _prompt_project_selection(update, context, "do", "🛠️ *AI Kod Düzenleme (`/do`)*")
         return
@@ -675,13 +721,12 @@ async def cmd_do(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if not config.get_project(alias):
             await update.effective_message.reply_text(f"❌ Unknown project: `{alias}`", parse_mode="Markdown")
             return
-        context.user_data["pending"] = {"cmd": "do", "project": alias}
-        keyboard = InlineKeyboardMarkup([[InlineKeyboardButton("❌ İptal", callback_data="wiz:cancel")]])
-        await update.effective_message.reply_text(
-            f"🛠️ *`{alias}`* projesi seçildi.\n\n"
-            "Yapılmasını istediğiniz kod değişikliğini şimdi yazıp gönderin:",
-            reply_markup=keyboard,
-            parse_mode="Markdown",
+        await _send_pending_prompt(
+            update,
+            context,
+            "do",
+            f"🛠️ *`{alias}`* projesi seçildi.\n\nYapılmasını istediğiniz kod değişikliğini şimdi yazıp gönderin:",
+            alias=alias,
         )
         return
 
@@ -692,7 +737,7 @@ async def cmd_do(update: Update, context: ContextTypes.DEFAULT_TYPE):
 @auth_required
 async def cmd_ls(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Safely lists files and folders inside project directory."""
-    context.user_data.pop("pending", None)
+    _clear_wiz_state(context)
     if not context.args:
         await _prompt_project_selection(update, context, "ls", "📂 *Dosya Gezgini (`/ls`)*")
         return
@@ -705,7 +750,7 @@ async def cmd_ls(update: Update, context: ContextTypes.DEFAULT_TYPE):
 @auth_required
 async def cmd_file(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Safely reads or downloads a file from the project directory."""
-    context.user_data.pop("pending", None)
+    _clear_wiz_state(context)
     if not context.args:
         await _prompt_project_selection(update, context, "file", "📄 *Dosya Okuma / İndirme (`/file`)*")
         return
@@ -716,13 +761,12 @@ async def cmd_file(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if not config.get_project(alias):
             await update.effective_message.reply_text(f"❌ Unknown project: `{alias}`", parse_mode="Markdown")
             return
-        context.user_data["pending"] = {"cmd": "file", "project": alias}
-        keyboard = InlineKeyboardMarkup([[InlineKeyboardButton("❌ İptal", callback_data="wiz:cancel")]])
-        await update.effective_message.reply_text(
-            f"📄 *`{alias}`* projesi seçildi.\n\n"
-            "Okumak/indirmek istediğiniz dosya yolunu yazın (örn: `main.py` veya `src/config.py`):",
-            reply_markup=keyboard,
-            parse_mode="Markdown",
+        await _send_pending_prompt(
+            update,
+            context,
+            "file",
+            f"📄 *`{alias}`* projesi seçildi.\n\nOkumak/indirmek istediğiniz dosya yolunu yazın (örn: `main.py` veya `src/config.py`):",
+            alias=alias,
         )
         return
 
@@ -732,7 +776,7 @@ async def cmd_file(update: Update, context: ContextTypes.DEFAULT_TYPE):
 @auth_required
 async def cmd_open(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Launches the project or file in the desktop editor (e.g. VS Code, Antigravity)."""
-    context.user_data.pop("pending", None)
+    _clear_wiz_state(context)
     if not context.args:
         await _prompt_project_selection(update, context, "open", "🖥️ *Masaüstü IDE Başlatıcı (`/open`)*")
         return
@@ -745,7 +789,7 @@ async def cmd_open(update: Update, context: ContextTypes.DEFAULT_TYPE):
 @auth_required
 async def cmd_resume(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Continues the most recent Claude Code session in a project directory (--continue)."""
-    context.user_data.pop("pending", None)
+    _clear_wiz_state(context)
     if not context.args:
         await _prompt_project_selection(
             update,
@@ -761,13 +805,12 @@ async def cmd_resume(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if not config.get_project(alias):
             await update.effective_message.reply_text(f"❌ Unknown project: `{alias}`", parse_mode="Markdown")
             return
-        context.user_data["pending"] = {"cmd": "resume", "project": alias}
-        keyboard = InlineKeyboardMarkup([[InlineKeyboardButton("❌ İptal", callback_data="wiz:cancel")]])
-        await update.effective_message.reply_text(
-            f"🔄 *`{alias}`* projesi seçildi.\n\n"
-            "Yarım kalan Claude Code oturumuna yanıtınızı veya devam talimatınızı yazıp gönderin:",
-            reply_markup=keyboard,
-            parse_mode="Markdown",
+        await _send_pending_prompt(
+            update,
+            context,
+            "resume",
+            f"🔄 *`{alias}`* projesi seçildi.\n\nYarım kalan Claude Code oturumuna yanıtınızı veya devam talimatınızı yazıp gönderin:",
+            alias=alias,
         )
         return
 
@@ -778,15 +821,16 @@ async def cmd_resume(update: Update, context: ContextTypes.DEFAULT_TYPE):
 @auth_required
 async def cmd_cancel(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Cancels any pending interactive command."""
-    pending = context.user_data.pop("pending", None)
-    if pending:
+    had_state = bool(context.user_data.get("pending") or context.user_data.get("active_wiz_token"))
+    _clear_wiz_state(context)
+    if had_state:
         await update.effective_message.reply_text("❌ Bekleyen işlem iptal edildi.")
     else:
         await update.effective_message.reply_text("ℹ️ Şu anda bekleyen bir işlem yok.")
 
 
 async def cb_wizard(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Handles inline button callbacks for the interactive command wizard."""
+    """Handles inline button callbacks with single-use nonce validation."""
     query = update.callback_query
     if not query:
         return
@@ -797,107 +841,136 @@ async def cb_wizard(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
 
     data = query.data or ""
-    if data == "wiz:cancel":
-        context.user_data.pop("pending", None)
+    parts = data.split(":")
+    if len(parts) < 3:
+        return
+
+    token = parts[1]
+    action = parts[2]
+    active_token = context.user_data.get("active_wiz_token")
+
+    if not active_token or token != active_token:
+        await query.edit_message_text("⚠️ Bu butonun süresi dolmuş veya zaten kullanılmış.")
+        return
+
+    if action == "cancel":
+        _clear_wiz_state(context)
         await query.edit_message_text("❌ İşlem iptal edildi.")
         return
 
-    if data.startswith("wiz:push_default:"):
-        alias = data.split(":", 2)[2]
-        context.user_data.pop("pending", None)
+    if action == "push_default" and len(parts) == 4:
+        alias = parts[3]
+        _clear_wiz_state(context)
         await query.edit_message_text(f"🚀 `{alias}` varsayılan commit mesajıyla push ediliyor...", parse_mode="Markdown")
         await _exec_push(update, context, alias, None)
         return
 
-    parts = data.split(":", 2)
-    if len(parts) != 3:
+    if len(parts) != 4:
         return
-    _, cmd, alias = parts
+    cmd, alias = action, parts[3]
 
     if alias == "__general__" and cmd == "ask":
-        context.user_data["pending"] = {"cmd": "ai"}
-        keyboard = InlineKeyboardMarkup([[InlineKeyboardButton("❌ İptal", callback_data="wiz:cancel")]])
-        await query.edit_message_text(
-            "💡 *Genel AI Danışmanı*\n\n"
-            "Sorunuzu şimdi normal bir mesaj olarak yazıp gönderin:",
-            reply_markup=keyboard,
-            parse_mode="Markdown",
+        await _send_pending_prompt(
+            update,
+            context,
+            "ai",
+            "💡 *Genel AI Danışmanı*\n\nSorunuzu şimdi normal bir mesaj olarak yazıp gönderin:",
+            edit_query=query,
         )
         return
 
-    # Single-step commands (execute immediately on project click)
-    if cmd == "status":
-        await query.edit_message_text(f"📊 `{alias}` durumu getiriliyor...", parse_mode="Markdown")
-        await _exec_status(update, context, alias)
-    elif cmd == "diff":
-        await query.edit_message_text(f"🔍 `{alias}` değişiklikleri getiriliyor...", parse_mode="Markdown")
-        await _exec_diff(update, context, alias)
-    elif cmd == "ls":
-        await query.edit_message_text(f"📂 `{alias}` dosyaları listeleniyor...", parse_mode="Markdown")
-        await _exec_ls(update, context, alias, "")
-    elif cmd == "open":
-        await query.edit_message_text(f"🖥️ `{alias}` IDE'de açılıyor...", parse_mode="Markdown")
-        await _exec_open(update, context, alias, "")
+    # Single-step commands (invalidate token immediately on click)
+    if cmd in ("status", "diff", "ls", "open"):
+        _clear_wiz_state(context)
+        if cmd == "status":
+            await query.edit_message_text(f"📊 `{alias}` durumu getiriliyor...", parse_mode="Markdown")
+            await _exec_status(update, context, alias)
+        elif cmd == "diff":
+            await query.edit_message_text(f"🔍 `{alias}` değişiklikleri getiriliyor...", parse_mode="Markdown")
+            await _exec_diff(update, context, alias)
+        elif cmd == "ls":
+            await query.edit_message_text(f"📂 `{alias}` dosyaları listeleniyor...", parse_mode="Markdown")
+            await _exec_ls(update, context, alias, "")
+        elif cmd == "open":
+            await query.edit_message_text(f"🖥️ `{alias}` IDE'de açılıyor...", parse_mode="Markdown")
+            await _exec_open(update, context, alias, "")
+        return
 
-    # Two-step commands (ask for text input after project selection)
-    elif cmd == "ask":
-        context.user_data["pending"] = {"cmd": "ask", "project": alias}
-        keyboard = InlineKeyboardMarkup([[InlineKeyboardButton("❌ İptal", callback_data="wiz:cancel")]])
-        await query.edit_message_text(
-            f"🔍 *`{alias}`* projesi seçildi.\n\n"
-            "Bu proje hakkında ne sormak istiyorsunuz? Şimdi yazıp gönderin:",
-            reply_markup=keyboard,
-            parse_mode="Markdown",
+    # Two-step commands (rotate to a fresh single-use token bound to the prompt message)
+    if cmd == "ask":
+        await _send_pending_prompt(
+            update,
+            context,
+            "ask",
+            f"🔍 *`{alias}`* projesi seçildi.\n\nBu proje hakkında ne sormak istiyorsunuz? Şimdi yazıp gönderin:",
+            alias=alias,
+            edit_query=query,
         )
     elif cmd == "do":
-        context.user_data["pending"] = {"cmd": "do", "project": alias}
-        keyboard = InlineKeyboardMarkup([[InlineKeyboardButton("❌ İptal", callback_data="wiz:cancel")]])
-        await query.edit_message_text(
-            f"🛠️ *`{alias}`* projesi seçildi.\n\n"
-            "Yapılmasını istediğiniz kod değişikliğini şimdi yazıp gönderin:",
-            reply_markup=keyboard,
-            parse_mode="Markdown",
+        await _send_pending_prompt(
+            update,
+            context,
+            "do",
+            f"🛠️ *`{alias}`* projesi seçildi.\n\nYapılmasını istediğiniz kod değişikliğini şimdi yazıp gönderin:",
+            alias=alias,
+            edit_query=query,
         )
     elif cmd == "file":
-        context.user_data["pending"] = {"cmd": "file", "project": alias}
-        keyboard = InlineKeyboardMarkup([[InlineKeyboardButton("❌ İptal", callback_data="wiz:cancel")]])
-        await query.edit_message_text(
-            f"📄 *`{alias}`* projesi seçildi.\n\n"
-            "Okumak/indirmek istediğiniz dosya yolunu yazın (örn: `main.py` veya `src/config.py`):",
-            reply_markup=keyboard,
-            parse_mode="Markdown",
+        await _send_pending_prompt(
+            update,
+            context,
+            "file",
+            f"📄 *`{alias}`* projesi seçildi.\n\nOkumak/indirmek istediğiniz dosya yolunu yazın (örn: `main.py` veya `src/config.py`):",
+            alias=alias,
+            edit_query=query,
         )
     elif cmd == "push":
-        context.user_data["pending"] = {"cmd": "push", "project": alias}
+        new_token = _new_wiz_token(context)
         keyboard = InlineKeyboardMarkup([
-            [InlineKeyboardButton("🚀 Varsayılan Mesajla Push Et", callback_data=f"wiz:push_default:{alias}")],
-            [InlineKeyboardButton("❌ İptal", callback_data="wiz:cancel")],
+            [InlineKeyboardButton("🚀 Varsayılan Mesajla Push Et", callback_data=f"wiz:{new_token}:push_default:{alias}")],
+            [InlineKeyboardButton("❌ İptal", callback_data=f"wiz:{new_token}:cancel")],
         ])
-        await query.edit_message_text(
+        sent = await query.edit_message_text(
             f"🚀 *`{alias}`* projesi seçildi.\n\n"
             "Özel bir commit mesajı yazıp gönderebilir veya aşağıdaki butona basarak varsayılan mesajla push edebilirsiniz:",
             reply_markup=keyboard,
             parse_mode="Markdown",
         )
+        msg_id = sent.message_id if sent else query.message.message_id
+        context.user_data["pending"] = {
+            "cmd": "push",
+            "project": alias,
+            "token": new_token,
+            "prompt_msg_id": msg_id,
+        }
     elif cmd == "resume":
-        context.user_data["pending"] = {"cmd": "resume", "project": alias}
-        keyboard = InlineKeyboardMarkup([[InlineKeyboardButton("❌ İptal", callback_data="wiz:cancel")]])
-        await query.edit_message_text(
-            f"🔄 *`{alias}`* projesi seçildi.\n\n"
-            "Yarım kalan Claude Code oturumuna yanıtınızı veya devam talimatınızı yazıp gönderin:",
-            reply_markup=keyboard,
-            parse_mode="Markdown",
+        await _send_pending_prompt(
+            update,
+            context,
+            "resume",
+            f"🔄 *`{alias}`* projesi seçildi.\n\nYarım kalan Claude Code oturumuna yanıtınızı veya devam talimatınızı yazıp gönderin:",
+            alias=alias,
+            edit_query=query,
         )
 
 
 @auth_required
 async def handle_pending_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Captures plain text replies when a command is waiting for user input."""
-    pending = context.user_data.pop("pending", None)
+    """Captures plain text replies bound to the active pending prompt."""
+    pending = context.user_data.get("pending")
     if not pending:
         return
 
-    text = (update.effective_message.text or "").strip()
+    msg = update.effective_message
+    # If the user explicitly used Telegram "Reply", ensure they replied to the active prompt message
+    if msg.reply_to_message and pending.get("prompt_msg_id"):
+        if msg.reply_to_message.message_id != pending["prompt_msg_id"]:
+            await msg.reply_text("⚠️ Yanıtladığınız mesaj artık aktif değil. Lütfen güncel soruya yanıt verin veya yeniden komut seçin.")
+            return
+
+    _clear_wiz_state(context)
+
+    text = (msg.text or "").strip()
     if not text:
         return
 
