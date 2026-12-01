@@ -19,17 +19,24 @@ class CliRunnerEngine(BaseAIEngine):
         self.config = config
         self.engine_name = (engine_override or config.ai_engine).lower().strip()
 
+    @staticmethod
+    def _is_valid_key(val: str) -> bool:
+        return bool(val) and not val.startswith("your_") and not val.endswith("_here")
+
     def _build_env(self) -> Dict[str, str]:
         """Prepares environment variables including API keys and UTF-8 enforcement."""
         env = os.environ.copy()
         env["PYTHONIOENCODING"] = "utf-8"
         env["PYTHONUTF8"] = "1"
 
-        if self.config.gemini_api_key:
+        if self._is_valid_key(self.config.gemini_api_key):
             env["GEMINI_API_KEY"] = self.config.gemini_api_key
-        if self.config.anthropic_api_key:
+        if self._is_valid_key(self.config.anthropic_api_key):
             env["ANTHROPIC_API_KEY"] = self.config.anthropic_api_key
-        if self.config.openai_api_key:
+        elif "ANTHROPIC_API_KEY" in env and not self._is_valid_key(env["ANTHROPIC_API_KEY"]):
+            env.pop("ANTHROPIC_API_KEY", None)
+
+        if self._is_valid_key(self.config.openai_api_key):
             env["OPENAI_API_KEY"] = self.config.openai_api_key
         if self.config.openai_base_url:
             env["OPENAI_BASE_URL"] = self.config.openai_base_url
@@ -86,6 +93,7 @@ class CliRunnerEngine(BaseAIEngine):
             proc = await asyncio.create_subprocess_shell(
                 cmd_str,
                 cwd=str(project_path),
+                stdin=asyncio.subprocess.DEVNULL,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
                 env=env,
