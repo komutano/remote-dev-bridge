@@ -28,6 +28,7 @@ from telegram.ext import (
 from src.config import Config, get_config
 from src.engines import create_engine, create_engine_by_name
 from src.engines.base import BaseAIEngine
+from src.engines.cli_runner import CliRunnerEngine
 from src import git_guard
 from src.utils import path_guard, text_helpers
 
@@ -439,6 +440,42 @@ async def _exec_do(update: Update, context: ContextTypes.DEFAULT_TYPE, alias: st
             git_guard.lock_manager.mark_finished(alias)
 
 
+async def _exec_resume(update: Update, context: ContextTypes.DEFAULT_TYPE, alias: str, message: str):
+    """Continues the most recent Claude Code conversation in the project folder (--continue)."""
+    config: Config = context.bot_data["config"]
+    proj = config.get_project(alias)
+    if not proj:
+        await update.effective_message.reply_text(f"❌ Unknown project: `{alias}`", parse_mode="Markdown")
+        return
+
+    lock = git_guard.lock_manager.get_lock(alias)
+    if lock.locked():
+        info = git_guard.lock_manager.get_active_info(alias)
+        started_str = info[0].strftime("%H:%M:%S") if info else "earlier"
+        await update.effective_message.reply_text(
+            f"⚠️ `{alias}` projesinde işlem sürüyor (Başlangıç: {started_str}). Lütfen bekleyin.",
+            parse_mode="Markdown",
+        )
+        return
+
+    async with lock:
+        git_guard.lock_manager.mark_started(alias, "/resume")
+        stop_typing = asyncio.Event()
+        typing_task = asyncio.create_task(_keep_typing(context, update.effective_chat.id, stop_typing))
+        try:
+            await update.effective_message.reply_text(
+                f"🔄 *`{alias}`* klasöründeki son Claude Code oturumuna devam ediliyor...",
+                parse_mode="Markdown",
+            )
+            claude_runner = CliRunnerEngine(config, engine_override="claude")
+            output = await claude_runner.continue_claude(message, proj.path)
+            await _reply_safe(update, output)
+        finally:
+            stop_typing.set()
+            await typing_task
+            git_guard.lock_manager.mark_finished(alias)
+
+
 async def _exec_ls(update: Update, context: ContextTypes.DEFAULT_TYPE, alias: str, sub_path: str = ""):
     config: Config = context.bot_data["config"]
     proj = config.get_project(alias)
@@ -706,6 +743,39 @@ async def cmd_open(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 @auth_required
+async def cmd_resume(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Continues the most recent Claude Code session in a project directory (--continue)."""
+    context.user_data.pop("pending", None)
+    if not context.args:
+        await _prompt_project_selection(
+            update,
+            context,
+            "resume",
+            "🔄 *Claude Code Oturumuna Devam Et (`/resume`)*",
+        )
+        return
+
+    alias = context.args[0].lower()
+    if len(context.args) < 2:
+        config: Config = context.bot_data["config"]
+        if not config.get_project(alias):
+            await update.effective_message.reply_text(f"❌ Unknown project: `{alias}`", parse_mode="Markdown")
+            return
+        context.user_data["pending"] = {"cmd": "resume", "project": alias}
+        keyboard = InlineKeyboardMarkup([[InlineKeyboardButton("❌ İptal", callback_data="wiz:cancel")]])
+        await update.effective_message.reply_text(
+            f"🔄 *`{alias}`* projesi seçildi.\n\n"
+            "Yarım kalan Claude Code oturumuna yanıtınızı veya devam talimatınızı yazıp gönderin:",
+            reply_markup=keyboard,
+            parse_mode="Markdown",
+        )
+        return
+
+    message = " ".join(context.args[1:]).strip()
+    await _exec_resume(update, context, alias, message)
+
+
+@auth_required
 async def cmd_cancel(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Cancels any pending interactive command."""
     pending = context.user_data.pop("pending", None)
@@ -809,6 +879,15 @@ async def cb_wizard(update: Update, context: ContextTypes.DEFAULT_TYPE):
             reply_markup=keyboard,
             parse_mode="Markdown",
         )
+    elif cmd == "resume":
+        context.user_data["pending"] = {"cmd": "resume", "project": alias}
+        keyboard = InlineKeyboardMarkup([[InlineKeyboardButton("❌ İptal", callback_data="wiz:cancel")]])
+        await query.edit_message_text(
+            f"🔄 *`{alias}`* projesi seçildi.\n\n"
+            "Yarım kalan Claude Code oturumuna yanıtınızı veya devam talimatınızı yazıp gönderin:",
+            reply_markup=keyboard,
+            parse_mode="Markdown",
+        )
 
 
 @auth_required
@@ -835,6 +914,8 @@ async def handle_pending_text(update: Update, context: ContextTypes.DEFAULT_TYPE
         await _exec_file(update, context, alias, text)
     elif cmd == "push" and alias:
         await _exec_push(update, context, alias, text)
+    elif cmd == "resume" and alias:
+        await _exec_resume(update, context, alias, text)
 
 
 async def post_init(application: Application):
@@ -849,6 +930,7 @@ async def post_init(application: Application):
         BotCommand("push", "<proje> [mesaj] Değişiklikleri commit ve push et"),
         BotCommand("ask", "[proje] <soru> Kod analizi veya genel soru"),
         BotCommand("do", "<proje> <talimat> Dal açarak AI ile kod yazdır"),
+        BotCommand("resume", "<proje> <yanıt> Yarım kalan Claude Code oturumuna devam et"),
         BotCommand("ls", "<proje> [klasör] Dosya ve klasörleri listele"),
         BotCommand("file", "<proje> <yol> Dosya içeriğini oku veya indir"),
         BotCommand("open", "<proje> [yol] Masaüstü IDE ile projeyi aç"),
@@ -881,6 +963,7 @@ def setup_application(config: Config) -> Application:
     app.add_handler(CommandHandler("push", cmd_push))
     app.add_handler(CommandHandler("ask", cmd_ask))
     app.add_handler(CommandHandler("do", cmd_do))
+    app.add_handler(CommandHandler("resume", cmd_resume))
     app.add_handler(CommandHandler("ls", cmd_ls))
     app.add_handler(CommandHandler("file", cmd_file))
     app.add_handler(CommandHandler("open", cmd_open))

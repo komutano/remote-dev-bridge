@@ -13,7 +13,7 @@ def create_engine_by_name(engine_name: str, config: Config) -> BaseAIEngine:
     elif name in ("nvidia", "nvidia-nim"):
         return DirectNvidiaEngine(config)
     elif name in ("claude", "opencode", "custom"):
-        return CliRunnerEngine(config)
+        return CliRunnerEngine(config, engine_override=name)
     else:
         raise ValueError(
             f"Unknown AI engine: '{engine_name}'. "

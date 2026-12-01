@@ -15,8 +15,9 @@ class CliRunnerEngine(BaseAIEngine):
     and customizable CLI commands. Fully compatible with Windows, macOS, and Linux.
     """
 
-    def __init__(self, config: Config):
+    def __init__(self, config: Config, engine_override: Optional[str] = None):
         self.config = config
+        self.engine_name = (engine_override or config.ai_engine).lower().strip()
 
     def _build_env(self) -> Dict[str, str]:
         """Prepares environment variables including API keys and UTF-8 enforcement."""
@@ -38,8 +39,8 @@ class CliRunnerEngine(BaseAIEngine):
         return env
 
     def _resolve_command(self, prompt: str, project_path: Path, read_only: bool) -> str:
-        """Constructs the command line string based on AI_ENGINE configuration."""
-        engine = self.config.ai_engine
+        """Constructs the command line string based on active engine configuration."""
+        engine = self.engine_name
 
         if engine == "claude":
             # Claude Code CLI
@@ -130,4 +131,10 @@ class CliRunnerEngine(BaseAIEngine):
 
     async def execute(self, prompt: str, project_path: Path) -> str:
         cmd_str = self._resolve_command(prompt, project_path, read_only=False)
+        return await self._execute_command(cmd_str, project_path)
+
+    async def continue_claude(self, prompt: str, project_path: Path) -> str:
+        """Continues the most recent Claude Code session in project_path using --continue."""
+        escaped_prompt = prompt.replace('"', '\\"')
+        cmd_str = f'claude --continue -p "{escaped_prompt}"'
         return await self._execute_command(cmd_str, project_path)
